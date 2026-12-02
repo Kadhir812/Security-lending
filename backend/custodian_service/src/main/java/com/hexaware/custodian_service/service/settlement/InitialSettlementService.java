@@ -10,6 +10,7 @@ import com.hexaware.custodian_service.quickfix.SettlementStatusFixMessageBuilder
 import com.hexaware.custodian_service.service.margin.MarginCallService;
 import com.hexaware.custodian_service.service.messaging.OutgoingEventService;
 import com.hexaware.custodian_service.service.cash.LenderCashLedgerService;
+import com.hexaware.custodian_service.service.time.BusinessDates;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -17,6 +18,7 @@ import java.time.Instant;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,6 +45,8 @@ public class InitialSettlementService {
   private final LenderCashLedgerService cashLedger;
   private final SettlementStatusFixMessageBuilder settlementFix;
   private final Clock clock;
+  @Value("${app.demo.fast-forward-settlement:false}")
+  private boolean fastForwardSettlement;
 
   @Transactional(readOnly = true)
   public Map<String, Object> progress(Authentication authentication, String transactionReference) {
@@ -93,6 +97,7 @@ public class InitialSettlementService {
         .toList();
     Map<String, Object> response = new LinkedHashMap<>();
     response.put("transactionReference", contract.getTransactionReference());
+    response.put("demoSameDaySettlement", fastForwardSettlement);
     response.put("contractStatus", contract.getContractStatus().name());
     response.put("quantity", contract.getQuantity());
     response.put("deliveredQuantity", contract.getDeliveredQuantity());
@@ -236,7 +241,7 @@ public class InitialSettlementService {
         .status(SettlementInstructionStatus.PENDING)
         .settlementDate(call == null
             ? contract.getSettlementDate()
-            : receivedAt.atZone(java.time.ZoneOffset.UTC).toLocalDate())
+            : BusinessDates.nextBusinessDay(BusinessDates.from(receivedAt)))
         .createdAt(receivedAt)
         .build();
     settlements.save(instruction);
@@ -340,7 +345,7 @@ public class InitialSettlementService {
           .amount(collateral.getPostedCashAmount())
           .currency(contract.getSettlementCurrency())
           .status(SettlementInstructionStatus.PROCESSING)
-          .settlementDate(clock.instant().atZone(java.time.ZoneOffset.UTC).toLocalDate())
+          .settlementDate(BusinessDates.nextBusinessDay(BusinessDates.today(clock)))
           .createdAt(clock.instant())
           .build());
     }
@@ -495,8 +500,9 @@ public class InitialSettlementService {
 
     InventoryReservation reservation = reservations.findLockedByContractId(contract.getContractId())
         .orElseThrow(() -> SetupException.conflict("Contract has no inventory reservation"));
-    if (reservation.getRemainingQuantity() == null
-        || !reservation.getRemainingQuantity().equals(contract.getQuantity())) {
+    if (!Objects.equals(reservation.getReservedQuantity(), contract.getQuantity())
+        || !Objects.equals(reservation.getConsumedQuantity(), 0L)
+        || !Objects.equals(reservation.getReleasedQuantity(), 0L)) {
       throw SetupException.conflict("Delivery must consume the full approved reservation");
     }
     LenderInventory inventory = inventories.findLocked(

@@ -14,10 +14,11 @@ import com.hexaware.custodian_service.service.collateral.CollateralHaircutServic
 import com.hexaware.custodian_service.service.credit.CreditLimitService;
 import com.hexaware.custodian_service.service.fees.LendingFeeService;
 import com.hexaware.custodian_service.service.organization.MandateService;
+import com.hexaware.custodian_service.service.time.BusinessDates;
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -50,15 +51,10 @@ public class MslaSetupService {
         creditLimits.create(
             authentication, agreement.getMslaReference(), request.creditLimit());
     var effectiveFrom =
-        request.agreement().getEffectiveDate().atStartOfDay().toInstant(ZoneOffset.UTC);
-    var effectiveTo =
-        request.agreement().getExpiryDate() == null
-            ? null
-            : request.agreement()
-                .getExpiryDate()
-                .plusDays(1)
-                .atStartOfDay()
-                .toInstant(ZoneOffset.UTC);
+        BusinessDates.startOfDate(request.agreement().getEffectiveDate());
+    Instant effectiveTo = request.agreement().getExpiryDate() == null
+        ? null
+        : BusinessDates.startOfDate(request.agreement().getExpiryDate().plusDays(1));
     var haircut =
         haircuts.create(
             authentication,

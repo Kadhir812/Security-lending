@@ -1,15 +1,15 @@
 package com.hexaware.custodian_service.service.lending;
 
 import com.hexaware.custodian_service.exception.SetupException;
+import com.hexaware.custodian_service.service.time.BusinessDates;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 
 public final class ReservationReviewRules {
   private ReservationReviewRules() {}
 
   public static Instant reviewDeadline(LocalDate settlementDate) {
-    return settlementDate.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+    return BusinessDates.startOfNextDate(settlementDate);
   }
 
   public static void requireNotOverdue(LocalDate settlementDate, Instant now) {

@@ -24,6 +24,7 @@ import com.hexaware.custodian_service.repository.OutboxEventRepository;
 import com.hexaware.custodian_service.repository.SettlementInstructionRepository;
 import com.hexaware.custodian_service.security.authorization.SetupAccess;
 import com.hexaware.custodian_service.service.messaging.OutgoingEventService;
+import com.hexaware.custodian_service.service.time.BusinessDates;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -31,7 +32,6 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,6 +40,7 @@ import java.util.Objects;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -68,6 +69,8 @@ public class RebateAccrualService {
   private final OutgoingEventService outgoing;
   private final Clock clock;
   private final PlatformTransactionManager transactionManager;
+  @Value("${app.demo.fast-forward-settlement:false}")
+  private boolean fastForwardSettlement;
 
   public Map<String, Object> accrue(
       Authentication authentication, String transactionReference, LocalDate from, LocalDate to) {
@@ -79,7 +82,8 @@ public class RebateAccrualService {
   }
 
   public int runScheduledAccruals() {
-    LocalDate through = LocalDate.now(clock.withZone(ZoneOffset.UTC)).minusDays(1);
+    LocalDate today = BusinessDates.today(clock);
+    LocalDate through = fastForwardSettlement ? today : today.minusDays(1);
     int posted = 0;
     for (LoanContract contract : contracts.findByContractStatusIn(
         List.of(LoanContractStatus.ON_LOAN, LoanContractStatus.RETURNED))) {
@@ -101,10 +105,11 @@ public class RebateAccrualService {
     return posted;
   }
 
-  /** Finalize all completed UTC rebate days and return their net accrued obligation. */
+  /** Finalize all completed IST business dates and return their net accrued obligation. */
   public BigDecimal accrueThroughLastCompletedDay(LoanContract contract) {
     Parties parties = parties(contract);
-    LocalDate through = LocalDate.now(clock.withZone(ZoneOffset.UTC)).minusDays(1);
+    LocalDate today = BusinessDates.today(clock);
+    LocalDate through = fastForwardSettlement ? today : today.minusDays(1);
     LocalDate start = firstDeliveryDate(contract);
     if (start != null && !start.isAfter(through)) {
       Map<String, Object> result = accrueRange(contract, parties, start, through, null);
@@ -130,12 +135,13 @@ public class RebateAccrualService {
   private Map<String, Object> accrueRange(
       LoanContract original, Parties parties, LocalDate from, LocalDate to,
       Authentication authentication) {
-    LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
+    LocalDate today = BusinessDates.today(clock);
+    LocalDate latestAccrualDate = fastForwardSettlement ? today : today.minusDays(1);
     LocalDate start = firstDeliveryDate(original);
-    if (from == null || to == null || from.isAfter(to) || to.isAfter(today.minusDays(1))
+    if (from == null || to == null || from.isAfter(to) || to.isAfter(latestAccrualDate)
         || (start != null && from.isBefore(start))
         || java.time.temporal.ChronoUnit.DAYS.between(from, to) > MAX_BACKFILL_DAYS) {
-      throw SetupException.invalid("Rebate date range must contain completed UTC days after first delivery");
+      throw SetupException.invalid("Rebate date range must contain completed IST business dates after first delivery");
     }
     if (!"ACT_365".equals(original.getDayCountBasis())) {
       throw SetupException.conflict("Only ACT_365 cash-collateral rebate accrual is supported");
@@ -175,7 +181,7 @@ public class RebateAccrualService {
           .calculationRequestReference(requestReference(original.getTransactionReference(), day, inputVersion))
           .transactionReference(original.getTransactionReference())
           .accrualDate(day)
-          .cutoff(day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant())
+          .cutoff(BusinessDates.startOfNextDate(day))
           .settledCashCollateral(collateral)
           .annualRebatePercentage(original.getAgreedAnnualRebatePct())
           .currency(original.getSettlementCurrency())
@@ -281,7 +287,7 @@ public class RebateAccrualService {
     BigDecimal balance = BigDecimal.ZERO.setScale(2);
     for (SettlementInstruction row : history) {
       if (row.getSettledAt() == null || !contract.getSettlementCurrency().equals(row.getCurrency())) continue;
-      LocalDate settled = row.getSettledAt().atZone(ZoneOffset.UTC).toLocalDate();
+      LocalDate settled = BusinessDates.from(row.getSettledAt());
       if ("COLLATERAL_TRANSFER".equals(row.getInstructionType())
           && !settled.isAfter(day)) {
         balance = balance.add(row.getAmount());
@@ -322,7 +328,7 @@ public class RebateAccrualService {
         .filter(row -> "SECURITY_DELIVERY".equals(row.getInstructionType()))
         .map(SettlementInstruction::getSettledAt)
         .filter(Objects::nonNull)
-        .map(value -> value.atZone(ZoneOffset.UTC).toLocalDate())
+        .map(BusinessDates::from)
         .min(LocalDate::compareTo).orElse(null);
   }
 
@@ -334,7 +340,7 @@ public class RebateAccrualService {
         .append(contract.getAgreedAnnualRebatePct().toPlainString()).append('|')
         .append(contract.getSettlementCurrency()).append('|').append(contract.getDayCountBasis())
         .append('|').append(parties.lenderReference()).append('|').append(parties.borrowerReference());
-    Instant cutoff = day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+    Instant cutoff = BusinessDates.startOfNextDate(day);
     history.stream()
         .filter(row -> row.getSettledAt() != null && row.getSettledAt().isBefore(cutoff))
         .filter(row -> "COLLATERAL_TRANSFER".equals(row.getInstructionType())
@@ -403,7 +409,7 @@ public class RebateAccrualService {
         || !Objects.equals(request.getDayCountBasis(), response.getDayCountBasis())
         || !Objects.equals(request.getInputVersion(), response.getInputVersion())
         || !Objects.equals(request.getSupersedesResultReference(), response.getSupersedesResultReference())
-        || !"CASH-COLLATERAL-REBATE-ACT365-UTC-V1".equals(response.getCalculationRuleVersion())
+        || !"CASH-COLLATERAL-REBATE-ACT365-IST-V2".equals(response.getCalculationRuleVersion())
         || response.getAmount() == null || response.getAmount().signum() < 0
         || response.getAmount().scale() > 2
         || !"DAILY_SETTLED_CASH_COLLATERAL".equals(response.getRebateBasis())) {

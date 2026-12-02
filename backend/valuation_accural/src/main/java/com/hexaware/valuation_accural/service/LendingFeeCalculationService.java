@@ -16,7 +16,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.Currency;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -29,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -39,7 +39,7 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 @RequiredArgsConstructor
 public class LendingFeeCalculationService {
-  private static final String RULE_VERSION = "LENDING-FEE-MARKET-ACT365-UTC-V1";
+  private static final String RULE_VERSION = "LENDING-FEE-MARKET-ACT365-IST-V2";
   private static final String RESULT_TYPE = "LENDING_FEE";
   private static final String REQUESTER = "CUSTODIAN";
 
@@ -52,6 +52,8 @@ public class LendingFeeCalculationService {
   private final CalculationResultRepository results;
   private final ObjectMapper mapper;
   private final PlatformTransactionManager transactionManager;
+  @Value("${app.demo.fast-forward-settlement:false}")
+  private boolean fastForwardSettlement;
 
   public LendingFeeCalculationResponse calculate(
       Authentication authentication, LendingFeeCalculationRequest request) {
@@ -83,9 +85,17 @@ public class LendingFeeCalculationService {
       throw invalid("Unsupported security price convention for fee valuation");
     }
 
+    Instant now = clock.instant();
+    // Demo fast-forward may accrue today's business date before its IST cutoff occurs.
+    // In that case use a current price; production still requires a price at the
+    // completed date's cutoff.
+    boolean sameDayFastForward = fastForwardSettlement
+        && request.getAccrualDate().equals(BusinessDates.today(clock))
+        && request.getCutoff().isAfter(now);
+    Instant priceValidityTime = sameDayFastForward ? now : request.getCutoff();
     MarketDataClient.PriceReference price;
     try {
-      price = marketData.priceAtOrBefore(request.getSecurityIsin(), request.getCutoff());
+      price = marketData.priceAtOrBefore(request.getSecurityIsin(), priceValidityTime);
     } catch (CalculationException exception) {
       if (exception.getStatus() != HttpStatus.SERVICE_UNAVAILABLE) {
         throw exception;
@@ -93,7 +103,6 @@ public class LendingFeeCalculationService {
       persistPending(request, requestHash, exception.getMessage());
       return pending(request, exception.getMessage());
     }
-    Instant now = clock.instant();
     Duration allowedAge = properties.getMaxPriceAge().compareTo(Duration.ofHours(24)) > 0
         ? Duration.ofHours(24)
         : properties.getMaxPriceAge();
@@ -106,11 +115,11 @@ public class LendingFeeCalculationService {
         || price.getSourceName() == null
         || price.getSourceName().isBlank()
         || price.getPriceTimestamp() == null
-        || price.getPriceTimestamp().isAfter(request.getCutoff())
-        || Duration.between(price.getPriceTimestamp(), request.getCutoff())
+        || price.getPriceTimestamp().isAfter(priceValidityTime)
+        || Duration.between(price.getPriceTimestamp(), priceValidityTime)
             .compareTo(allowedAge) > 0
-        || price.isStale()) {
-      String reason = "No valid market price exists at the UTC accrual cutoff";
+        || (price.isStale() && !sameDayFastForward)) {
+      String reason = "No valid market price exists at the accrual cutoff (IST business date)";
       persistPending(request, requestHash, reason);
       return pending(request, reason);
     }
@@ -183,6 +192,8 @@ public class LendingFeeCalculationService {
         run.setInputs(inputSnapshot(request));
         run.setPriceSnapshots(priceSnapshot(price));
         run.setRuleParameters(ruleParameters());
+        run.setRuleVersion(RULE_VERSION);
+        run.setImplementationDigest(hashText(RULE_VERSION));
         run.setStatus("COMPLETED");
         run.setErrorMessage(null);
         run.setAttemptCount(run.getAttemptCount() == null ? 1 : run.getAttemptCount() + 1);
@@ -233,7 +244,7 @@ public class LendingFeeCalculationService {
       LocalDate from,
       LocalDate to) {
     authorization.requireAuthoritative(authentication, custodianOrganizationReference);
-    if (from == null || to == null || from.isAfter(to) || to.isAfter(LocalDate.now(clock))) {
+    if (from == null || to == null || from.isAfter(to) || to.isAfter(BusinessDates.today(clock))) {
       throw invalid("Accrual date range is invalid");
     }
     return results
@@ -268,6 +279,9 @@ public class LendingFeeCalculationService {
         CalculationRun run = existing.get();
         run.setStatus("QUEUED");
         run.setErrorMessage(reason);
+        run.setRuleParameters(ruleParameters());
+        run.setRuleVersion(RULE_VERSION);
+        run.setImplementationDigest(hashText(RULE_VERSION));
         run.setAttemptCount(run.getAttemptCount() + 1);
         runs.save(run);
         return;
@@ -329,8 +343,7 @@ public class LendingFeeCalculationService {
   }
 
   private void validate(LendingFeeCalculationRequest request) {
-    Instant expectedCutoff = request.getAccrualDate().plusDays(1)
-        .atStartOfDay(ZoneOffset.UTC).toInstant();
+    Instant expectedCutoff = BusinessDates.startOfNextDate(request.getAccrualDate());
     int scale;
     try {
       scale = Currency.getInstance(request.getCurrency()).getDefaultFractionDigits();
@@ -341,7 +354,9 @@ public class LendingFeeCalculationService {
         || scale != 2
         || !"ACT_365".equals(request.getDayCountBasis())
         || !expectedCutoff.equals(request.getCutoff())
-        || request.getCutoff().isAfter(clock.instant())
+        || (request.getCutoff().isAfter(clock.instant())
+            && (!fastForwardSettlement
+                || !request.getAccrualDate().equals(BusinessDates.today(clock))))
         || request.getInputVersion().length() > 128) {
       throw invalid("Unsupported fee currency, day-count basis, cutoff or input version");
     }
@@ -379,7 +394,8 @@ public class LendingFeeCalculationService {
     return Map.of(
         "ruleVersion", RULE_VERSION,
         "feeBasis", "DAILY_MARKET_VALUE",
-        "timezone", "UTC",
+        "timezone", "Asia/Kolkata",
+        "timestampTimezone", "UTC",
         "dailyCutoff", "NEXT_DAY_START_EXCLUSIVE",
         "dayCountBasis", "ACT_365",
         "annualRateAsPercentage", true,

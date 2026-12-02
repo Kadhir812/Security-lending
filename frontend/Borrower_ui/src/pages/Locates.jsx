@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowRight, Plus, RefreshCw, Search } from 'lucide-react'
-import { ApiState, Button, DataTable, DetailGrid, EmptyState, Field, KpiStrip, PageHeading, Panel, StatusBadge } from '../components/UI'
+import { ApiState, Button, DataTable, DetailGrid, EmptyState, Field, KpiStrip, Modal, PageHeading, Panel, StatusBadge } from '../components/UI'
 import { FormMessage, LiveGate, ResourceBody, WorkPage } from '../components/Work'
 import { useApp } from '../hooks/useApp'
 import { useRemote } from '../hooks/useRemote'
@@ -60,7 +60,7 @@ export function LocatesPage() {
   )
 }
 
-export function NewLocatePage() {
+export function NewLocatePage({ modal = false, onClose, onComplete } = {}) {
   const { mode, notify } = useApp()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -96,13 +96,67 @@ export function NewLocatePage() {
       )
       key.current = newReference('LOC')
       notify(`Locate request submitted: ${result.locateReference}`, 'success')
-      navigate(`/locates/${encodeURIComponent(result.locateReference)}`)
+      if (onComplete) onComplete(result)
+      else navigate(`/locates/${encodeURIComponent(result.locateReference)}`)
     } catch (submitError) {
       setError(submitError.message)
     } finally {
       setBusy(false)
     }
   }
+
+  const formContent = (
+    <LiveGate>
+      <Panel title="Locate details" subtitle="The Custodian operator reviews and decides asynchronously.">
+        <ResourceBody query={mslaQuery}>
+          {mslas.length === 0 ? (
+            <EmptyState title="No eligible MSLA" text="Create or activate an MSLA with your Custodian before requesting a locate." />
+          ) : (
+            <form className="resource-form" onSubmit={submit}>
+              <div className="form-grid">
+                <Field
+                  name="mslaReference"
+                  label="Eligible MSLA"
+                  required
+                  value={form.mslaReference}
+                  onChange={value => setForm(current => ({ ...current, mslaReference: value, securityIsin: '' }))}
+                  options={mslas.map(msla => ({ value: msla.mslaReference, label: `${msla.mslaReference} · ${msla.baseCurrency} · ${msla.lenderOrganizationReference}` }))}
+                />
+                <Field
+                  name="securityIsin"
+                  label="Eligible security"
+                  required
+                  value={form.securityIsin}
+                  onChange={value => update('securityIsin', value)}
+                  options={securityRows.map(security => ({ value: security.isin, label: `${security.symbol || security.securityName} · ${security.isin} · ${security.currency}` }))}
+                />
+                <Field
+                  name="quantity"
+                  label="Requested quantity"
+                  type="number"
+                  min="1"
+                  step="1"
+                  required
+                  value={form.quantity}
+                  onChange={value => update('quantity', value)}
+                  hint="Whole shares; the Custodian may approve a smaller amount."
+                />
+              </div>
+              <FormMessage error={error} />
+              <div className="form-actions">
+                <Button type="submit" icon={ArrowRight} busy={busy} disabled={busy || mslaQuery.loading || securityQuery.loading || !securityRows.length}>Submit locate request</Button>
+                {modal
+                  ? <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+                  : <Link className="btn btn--outline" to="/locates">Cancel</Link>}
+              </div>
+            </form>
+          )}
+        </ResourceBody>
+      </Panel>
+    </LiveGate>
+  )
+
+  if (modal) return <Modal title="Request a Locate" subtitle="Ask the Custodian to confirm current availability before submitting a matching loan request." onClose={onClose}>{formContent}</Modal>
 
   return (
     <WorkPage
@@ -117,52 +171,7 @@ export function NewLocatePage() {
       fix="Locate requests are separate from loan approval and settlement"
       footer="A locate is an availability confirmation only. Inventory can change before the loan is approved."
     >
-      <LiveGate>
-        <Panel title="Locate details" subtitle="The Custodian operator reviews and decides asynchronously.">
-          <ResourceBody query={mslaQuery}>
-            {mslas.length === 0 ? (
-              <EmptyState title="No eligible MSLA" text="Create or activate an MSLA with your Custodian before requesting a locate." />
-            ) : (
-              <form className="resource-form" onSubmit={submit}>
-                <div className="form-grid">
-                  <Field
-                    name="mslaReference"
-                    label="Eligible MSLA"
-                    required
-                    value={form.mslaReference}
-                    onChange={value => setForm(current => ({ ...current, mslaReference: value, securityIsin: '' }))}
-                    options={mslas.map(msla => ({ value: msla.mslaReference, label: `${msla.mslaReference} · ${msla.baseCurrency} · ${msla.lenderOrganizationReference}` }))}
-                  />
-                  <Field
-                    name="securityIsin"
-                    label="Eligible security"
-                    required
-                    value={form.securityIsin}
-                    onChange={value => update('securityIsin', value)}
-                    options={securityRows.map(security => ({ value: security.isin, label: `${security.symbol || security.securityName} · ${security.isin} · ${security.currency}` }))}
-                  />
-                  <Field
-                    name="quantity"
-                    label="Requested quantity"
-                    type="number"
-                    min="1"
-                    step="1"
-                    required
-                    value={form.quantity}
-                    onChange={value => update('quantity', value)}
-                    hint="Whole shares; the Custodian may approve a smaller amount."
-                  />
-                </div>
-                <FormMessage error={error} />
-                <div className="form-actions">
-                  <Button type="submit" icon={ArrowRight} busy={busy} disabled={busy || mslaQuery.loading || securityQuery.loading || !securityRows.length}>Submit locate request</Button>
-                  <Link className="btn btn--outline" to="/locates">Cancel</Link>
-                </div>
-              </form>
-            )}
-          </ResourceBody>
-        </Panel>
-      </LiveGate>
+      {formContent}
     </WorkPage>
   )
 }

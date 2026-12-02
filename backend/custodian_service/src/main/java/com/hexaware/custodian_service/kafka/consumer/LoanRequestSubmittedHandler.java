@@ -23,6 +23,7 @@ import com.hexaware.custodian_service.repository.MslaAgreementRepository;
 import com.hexaware.custodian_service.repository.OrganizationRepository;
 import com.hexaware.custodian_service.repository.UserRepository;
 import com.hexaware.custodian_service.repository.UserRoleRepository;
+import com.hexaware.custodian_service.service.time.BusinessDates;
 import com.hexaware.custodian_service.quickfix.LoanRequestFixMessageParser;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -202,8 +203,10 @@ public class LoanRequestSubmittedHandler implements MessageHandler {
       com.hexaware.custodian_service.entity.LenderMandate mandate) {
     LocalDate today = LocalDate.now(clock);
     LocalDate settlementDate = payload.requestedSettlementDate();
-    if (settlementDate.isBefore(today)
-        || !covers(agreement.getEffectiveDate(), agreement.getExpiryDate(), today)
+    if (settlementDate.isBefore(BusinessDates.nextBusinessDay(today))) {
+      throw invalid("SETTLEMENT_DATE_MUST_BE_T1_BUSINESS_DAY_OR_LATER");
+    }
+    if (!covers(agreement.getEffectiveDate(), agreement.getExpiryDate(), today)
         || !covers(agreement.getEffectiveDate(), agreement.getExpiryDate(), settlementDate)
         || !covers(mandate.getEffectiveFrom(), mandate.getEffectiveTo(), today)
         || !covers(mandate.getEffectiveFrom(), mandate.getEffectiveTo(), settlementDate)) {

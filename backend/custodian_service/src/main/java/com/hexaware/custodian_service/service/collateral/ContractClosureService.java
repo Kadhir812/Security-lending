@@ -22,13 +22,14 @@ import com.hexaware.custodian_service.repository.RecallRequestRepository;
 import com.hexaware.custodian_service.repository.SettlementInstructionRepository;
 import com.hexaware.custodian_service.security.authorization.SetupAccess;
 import com.hexaware.custodian_service.service.fees.LendingFeeAccrualService;
+import com.hexaware.custodian_service.service.time.BusinessDates;
 import java.time.Clock;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -60,6 +61,8 @@ public class ContractClosureService {
   private final LendingFeeAccrualService accruals;
   private final FinalCollateralReleaseEvents events;
   private final Clock clock;
+  @Value("${app.demo.fast-forward-settlement:false}")
+  private boolean fastForwardSettlement;
 
   @Transactional
   public Map<String, Object> close(
@@ -141,7 +144,7 @@ public class ContractClosureService {
             .filter(row -> "SECURITY_DELIVERY".equals(row.getInstructionType()))
             .map(SettlementInstruction::getSettledAt)
             .filter(Objects::nonNull)
-            .map(value -> value.atZone(ZoneOffset.UTC).toLocalDate())
+            .map(BusinessDates::from)
             .min(LocalDate::compareTo)
             .orElseThrow(
                 () -> SetupException.conflict("Confirmed securities delivery history is missing"));
@@ -150,16 +153,16 @@ public class ContractClosureService {
             .filter(row -> "SECURITY_RETURN".equals(row.getInstructionType()))
             .map(SettlementInstruction::getSettledAt)
             .filter(Objects::nonNull)
-            .map(value -> value.atZone(ZoneOffset.UTC).toLocalDate())
+            .map(BusinessDates::from)
             .max(LocalDate::compareTo)
             .orElseThrow(
                 () -> SetupException.conflict("Confirmed securities return history is missing"));
-    LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
-    if (!lastReturn.isBefore(today)) {
+    LocalDate today = BusinessDates.today(clock);
+    if (lastReturn.isAfter(today) || (!fastForwardSettlement && !lastReturn.isBefore(today))) {
       throw SetupException.conflict(
-          "Final accrual is available after the UTC return settlement date completes");
+          "Final accrual is available after the IST return settlement date completes");
     }
-    LocalDate through = today.minusDays(1);
+    LocalDate through = fastForwardSettlement ? today : today.minusDays(1);
     if (firstDelivery.isAfter(through)) {
       throw SetupException.conflict("No completed accrual dates are available yet");
     }

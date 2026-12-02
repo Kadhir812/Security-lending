@@ -21,7 +21,7 @@ const field = (name,opts={})=>({name,label:titleCase(name),...opts})
 const dateField = (name)=>field(name,{type:'date',required:true})
 function inferRows(data) { return Array.isArray(data) ? data : data?.content || [] }
 function SettlementActions({transaction,refresh,data,cash=[],instructions=[]}) {
-  const {notify}=useApp()
+  const {notify,token}=useApp()
   const [busy,setBusy]=useState('')
   const [dialog,setDialog]=useState(null)
   const availableCash=Number(data?.confirmedCashCollateral||0)
@@ -55,8 +55,8 @@ function SettlementActions({transaction,refresh,data,cash=[],instructions=[]}) {
     <Panel title="Cash collateral instructions" subtitle="Record the received funds. The status and posted amount update in this table and the contract." >
       <DataTable rows={cash} columns={['instructionReference','collateralType','amount','currency','status','postedAt'].map(k=>({key:k,label:titleCase(k)}))} actions={cashActions}/>
     </Panel>
-    <Panel title="Securities and settlement instructions" subtitle="Use the action to record initial securities delivery after the full CASH requirement is received." actions={<Button icon={CheckCircle2} variant="approve" disabled={!!busy||delivered||availableCash<requiredCash||!requiredCash} busy={!!busy&&busy.startsWith('SECDEL')} onClick={confirmDelivery}>{delivered?'Initial delivery recorded':'Initial collateral delivery'}</Button>}>
-      <DataTable rows={instructions} columns={['instructionReference','instructionType','status','securityIsin','quantity','amount','currency','settledAt'].map(k=>({key:k,label:titleCase(k)}))} actions={instructionActions}/>
+    <Panel title="Securities and settlement instructions" subtitle="Confirm securities movements and final collateral payouts here. A final CASH release accrues any rebate when confirmed; amount is the total collateral plus rebate." actions={<Button icon={CheckCircle2} variant="approve" disabled={!!busy||delivered||availableCash<requiredCash||!requiredCash} busy={!!busy&&busy.startsWith('SECDEL')} onClick={confirmDelivery}>{delivered?'Securities delivery confirmed':'Confirm securities delivery'}</Button>}>
+      <DataTable rows={instructions} columns={['instructionReference','instructionType','status','securityIsin','quantity','collateralAmount','rebateAmount','amount','currency','settledAt'].map(k=>({key:k,label:k==='amount'?'Total amount':k==='collateralAmount'?'Collateral amount':k==='rebateAmount'?'Rebate amount':titleCase(k)}))} actions={instructionActions}/>
     </Panel>
     {dialog&&<ConfirmDialog config={dialog} onClose={()=>setDialog(null)}/>}
   </>
@@ -65,7 +65,7 @@ function SettlementModule({transaction}){
   const {token}=useApp()
   const {data,loading,error,reload}=useRemote(()=>settlements.get(transaction),[transaction],{enabled:!!transaction})
   const instructions=data?.settlementInstructions||[],cash=data?.collateralInstructions||[]
-  return <><Panel title="Live settlement progress" actions={<Button icon={RefreshCw} onClick={reload} variant="ghost">Refresh</Button>}><ApiState token={token} loading={loading} error={error} reload={reload} empty={!data}><DetailGrid data={data} fields={['transactionReference','contractStatus','quantity','deliveredQuantity','outstandingQuantity','requiredCashCollateral','confirmedCashCollateral','lenderCashBalance','lenderRestrictedBalance','lenderAvailableBalance']}/>{data&&<Lifecycle current={data.contractStatus}/>}</ApiState></Panel><SettlementActions transaction={transaction} refresh={reload} data={data} cash={cash} instructions={instructions}/></>
+  return <><Panel title="Live settlement progress" actions={<Button icon={RefreshCw} onClick={reload} variant="ghost">Refresh</Button>}><ApiState token={token} loading={loading} error={error} reload={reload} empty={!data}>{data?.demoSameDaySettlement&&<div className="simulation-banner">DEMO MODE — settlement paperwork keeps its T+1 date; generated local confirmations can complete the lifecycle immediately.</div>}<DetailGrid data={data} fields={['transactionReference','contractStatus','quantity','deliveredQuantity','outstandingQuantity','requiredCashCollateral','confirmedCashCollateral','lenderCashBalance','lenderRestrictedBalance','lenderAvailableBalance']}/>{data&&<Lifecycle current={data.contractStatus} settlementInstructions={instructions}/>}</ApiState></Panel><SettlementActions transaction={transaction} refresh={reload} data={data} cash={cash} instructions={instructions}/></>
 }function MarginModule({transaction}) {
   const {token,notify}=useApp();const [busy,setBusy]=useState('');const [result,setResult]=useState(null);const [dialog,setDialog]=useState(null)
   const {data,loading,error,reload}=useRemote(()=>marginCalls.list(transaction),[transaction],{enabled:!!transaction});const rows=inferRows(data)
@@ -86,13 +86,57 @@ function PaymentModule({transaction}){
   async function accrue(event,kind='fees'){event.preventDefault();setBusy(kind);try{const result=kind==='fees'?await payments.accrue(transaction,dates.from,dates.to):await payments.accrueRebates(transaction,dates.from,dates.to);setResponse(result);notify(`${kind==='fees'?'Lending fee':'CASH rebate'} accrual requested; inspect the returned result.`,'success');if(kind==='fees')charges.reload();else rebates.reload()}catch(e){notify(e.message,'danger')}finally{setBusy('')}}
   return <><Panel title="Accrue lending fees" subtitle="Date-scoped server calculation; Idempotency-Key attached for correction/reference deduplication."><form className="lookup-bar" onSubmit={accrue}>{['from','to'].map(k=><Field key={k} {...dateField(k)} value={dates[k]} onChange={v=>setDates(s=>({...s,[k]:v}))}/>)}<Button type="submit" icon={Activity} busy={busy} disabled={!token||!transaction}>Run accrual</Button></form></Panel>{response&&<Panel title="Most recent payment / accrual response"><DetailGrid data={response}/></Panel>}<Panel title="Backend-calculated charges" actions={<Button variant="ghost" icon={RefreshCw} onClick={charges.reload}>Refresh</Button>}><ApiState token={token} loading={charges.loading} error={charges.error} reload={charges.reload}><DataTable rows={inferRows(charges.data)} columns={['calculationResultReference','itemKey','amount','currency','status','accrualDate'].map(k=>({key:k,label:titleCase(k)}))}/></ApiState></Panel><Panel title="Payment reconciliation" actions={<Button variant="ghost" icon={RefreshCw} onClick={history.reload}>Refresh</Button>}><div className="simulation-banner">SIMULATION – demo only: payment confirm/fail use local simulated payment confirmation DTOs; they are not independent bank evidence.</div><label className="checkline"><input type="checkbox" checked={demoSimulations} onChange={e=>setDemoSimulations(e.target.checked)}/><span>Enable local payment reconciliation simulation for this session</span></label><ApiState token={token} loading={history.loading} error={history.error} reload={history.reload}><DataTable rows={rows} columns={['paymentReference','amount','currency','status','externalConfirmationReference','createdAt'].map(k=>({key:k,label:titleCase(k)}))} actions={row=><div className="table-actions"><Button variant="approve" disabled={!demoSimulations || ['CONFIRMED','FAILED','SETTLED'].includes(row.status)} onClick={()=>takeAction(row,'confirm')}>Confirm</Button><Button variant="reject" disabled={!demoSimulations || ['CONFIRMED','FAILED','SETTLED'].includes(row.status)} onClick={()=>takeAction(row,'fail')}>Fail</Button></div>}/></ApiState></Panel>{dialog&&<ConfirmDialog config={dialog} onClose={()=>setDialog(null)}/>}</>
 }
-function CloseModule({transaction}){
-  const {token,notify}=useApp();const [form,setForm]=useState(()=>({closureReference:newReference('CLOSE'),reason:''}));const [dialog,setDialog]=useState(null);const [outcome,setOutcome]=useState(null)
+function CloseModule({transaction}) {
+  const {notify,token}=useApp()
+  const [form,setForm]=useState(()=>({closureReference:newReference('CLOSE'),reason:''}))
+  const [dialog,setDialog]=useState(null)
+  const [outcome,setOutcome]=useState(null)
+  const [reviewError,setReviewError]=useState('')
   const {data,loading,error,reload}=useRemote(()=>settlements.get(transaction),[transaction],{enabled:!!transaction})
-  function submit(event){event.preventDefault();const formElement=event.currentTarget.tagName==='FORM'?event.currentTarget:event.currentTarget.form;if(formElement&&!formElement.reportValidity())return;setDialog({title:'Close securities lending contract',message:'This action requests a final, server-validated contract closure. Ensure the actual contract has completed securities return, payments and final collateral release. A successful request is not a substitute for verifying returned status.',subject:display(transaction,'transactionReference'),fields:[],danger:true,confirmText:'Request contract close',execute:async()=>{const result=await closure.close(transaction,form);setOutcome(result);setForm({closureReference:newReference('CLOSE'),reason:''});notify(`Closure response: ${result.contractStatus||result.status||'received'}`,'success');reload();return result}})}
-  return <><Panel title="Contract lifecycle & readiness" subtitle="The backend determines every prerequisite. The client cannot override a failed settlement gate."><ApiState token={token} loading={loading} error={error} reload={reload}><DetailGrid data={data} fields={['transactionReference','contractStatus','outstandingQuantity','requiredCashCollateral','confirmedCashCollateral']}/><Lifecycle current={data?.contractStatus||'UNKNOWN'}/></ApiState></Panel><Panel title="Submit closure request"><form onSubmit={submit} className="resource-form"><div className="form-grid"><Field name="closureReference" label="Closure tracking reference" value={form.closureReference} readOnly hint="Generated automatically for this request."/><Field name="reason" label="Closure reason" multiline required max={500} value={form.reason} onChange={v=>setForm(s=>({...s,reason:v}))}/></div><div className="form-actions"><Button type="submit" onClick={submit} variant="danger" icon={FileCheck2} disabled={!token||!transaction}>Review and close</Button><small>Review opens a confirmation dialog; the request is sent only after you confirm.</small></div></form></Panel>{outcome&&<Panel title="Returned closure outcome"><DetailGrid data={outcome}/></Panel>}</>
-}
-/** OperationsPage: shared contract lookup + fully functional per-resource workflows. */
+  function review(){
+    if(!form.reason.trim()){setReviewError('Enter a closure reason before reviewing.');return}
+    setReviewError('')
+    setDialog({
+      title:'Close securities lending contract',
+      message:'This action requests a final, server-validated contract closure. Ensure the actual contract has completed securities return, payments and final collateral release.',
+      subject:display(transaction,'transactionReference'),
+      fields:[],
+      danger:true,
+      confirmText:'Request contract close',
+      execute:async()=>{
+        const result=await closure.close(transaction,form)
+        setOutcome(result)
+        setForm({closureReference:newReference('CLOSE'),reason:''})
+        notify('Closure response: '+(result.contractStatus||result.status||'received'),'success')
+        reload()
+        return result
+      },
+    })
+  }
+  return <>
+    <Panel title="Contract lifecycle & readiness" subtitle="The backend determines every prerequisite. The client cannot override a failed settlement gate.">
+      <ApiState token={token} loading={loading} error={error} reload={reload}>
+        <DetailGrid data={data} fields={['transactionReference','contractStatus','outstandingQuantity','requiredCashCollateral','confirmedCashCollateral']}/>
+        <Lifecycle current={data?.contractStatus||'UNKNOWN'} settlementInstructions={data?.settlementInstructions||[]}/>
+      </ApiState>
+    </Panel>
+    <Panel title="Submit closure request">
+      <div className="resource-form">
+        <div className="form-grid">
+          <Field name="closureReference" label="Closure tracking reference" value={form.closureReference} readOnly hint="Generated automatically for this request."/>
+          <Field name="reason" label="Closure reason" multiline required max={500} value={form.reason} onChange={v=>setForm(s=>({...s,reason:v}))}/>
+        </div>
+        {reviewError&&<p className="form-error" role="alert">{reviewError}</p>}
+        <div className="form-actions">
+          <Button type="button" onClick={review} variant="danger" icon={FileCheck2} disabled={!transaction}>Review and close</Button>
+          <small>Review opens a confirmation dialog. No request is sent until you confirm it.</small>
+        </div>
+      </div>
+    </Panel>
+    {outcome&&<Panel title="Returned closure outcome"><DetailGrid data={outcome}/></Panel>}
+    {dialog&&<ConfirmDialog config={dialog} onClose={()=>setDialog(null)}/>}
+  </>
+}/** OperationsPage: shared contract lookup + fully functional per-resource workflows. */
 export function OperationsPage({kind,embedded=false,contractReference=''}){
   const meta=pageConfigs[kind];const {token}=useApp();const [params,setParams]=useSearchParams();const transaction=embedded?contractReference:(params.get('transaction')||'');const [input,setInput]=useState(transaction);const requestsQ=useRemote(()=>loanRequests.list(0,100),[],{enabled:!embedded&&!!token});const contractOptions=(requestsQ.data?.content||[]).filter(row=>row.status==='APPROVED'&&row.transactionReference).map(row=>({value:row.transactionReference,label:`${display(row.transactionReference,'transactionReference')} · ${row.borrowerOrganizationReference} · ${row.securityIsin}`}))
   useEffect(()=>setInput(transaction),[transaction])

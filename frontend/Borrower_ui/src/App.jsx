@@ -1,7 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import Shell from './layouts/Shell'
 import Dashboard from './pages/Dashboard'
-import { LocatesPage, NewLocatePage, LocateDetailPage } from './pages/Locates'
+import { NewLocatePage, LocateDetailPage } from './pages/Locates'
 import { RequestsPage, NewRequestPage, RequestDetailPage, EligibleMslaPage, CollateralInquiryPage } from './pages/Requests'
 import { ContractPortfolioPage, ContractDetailPage, SettlementPage, CashCollateralPage } from './pages/Contracts'
 import { MarginPage, ReturnsPage, FeesPage, ReleasesPage, ActivityPage } from './pages/Operations'
@@ -23,7 +23,7 @@ export default function App() {
       <Route path="auth" element={token ? <Navigate replace to="/" /> : <AuthPage />} />
       <Route element={token ? <Shell /> : <Navigate replace to="/auth" />}>
         <Route index element={<Dashboard />} />
-        <Route path="locates" element={<LocatesPage />} />
+        <Route path="locates" element={<RequestsPage />} />
         <Route path="locates/new" element={<NewLocatePage />} />
         <Route path="locates/:reference" element={<LocateDetailPage />} />
         <Route path="requests" element={<RequestsPage />} />

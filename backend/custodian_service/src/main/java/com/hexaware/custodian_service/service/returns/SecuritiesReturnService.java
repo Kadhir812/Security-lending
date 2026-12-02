@@ -12,11 +12,11 @@ import com.hexaware.custodian_service.repository.*;
 import com.hexaware.custodian_service.security.authorization.SetupAccess;
 import com.hexaware.custodian_service.service.margin.MarginCallService;
 import com.hexaware.custodian_service.service.messaging.OutgoingEventService;
+import com.hexaware.custodian_service.service.time.BusinessDates;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -190,7 +190,7 @@ public class SecuritiesReturnService {
         .quantity(BigDecimal.valueOf(quantity))
         .currency(contract.getSettlementCurrency())
         .status(SettlementInstructionStatus.PENDING)
-        .settlementDate(now.atZone(ZoneOffset.UTC).toLocalDate())
+        .settlementDate(BusinessDates.nextBusinessDay(BusinessDates.from(now)))
         .createdAt(now)
         .build();
     settlements.save(instruction);

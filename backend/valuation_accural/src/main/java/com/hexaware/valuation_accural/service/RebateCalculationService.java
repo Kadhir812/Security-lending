@@ -17,13 +17,13 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.Currency;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
@@ -38,7 +38,7 @@ import tools.jackson.databind.ObjectMapper;
 public class RebateCalculationService {
   private static final String REQUESTER = "CUSTODIAN";
   private static final String RESULT_TYPE = "REBATE";
-  private static final String RULE_VERSION = "CASH-COLLATERAL-REBATE-ACT365-UTC-V1";
+  private static final String RULE_VERSION = "CASH-COLLATERAL-REBATE-ACT365-IST-V2";
 
   private final CalculationAuthorization authorization;
   private final LoanCalculationProperties properties;
@@ -48,6 +48,8 @@ public class RebateCalculationService {
   private final CalculationResultRepository results;
   private final ObjectMapper mapper;
   private final PlatformTransactionManager transactionManager;
+  @Value("${app.demo.fast-forward-settlement:false}")
+  private boolean fastForwardSettlement;
 
   public RebateCalculationResponse calculate(
       Authentication authentication, RebateCalculationRequest request) {
@@ -126,6 +128,8 @@ public class RebateCalculationService {
         run.setInputs(inputs);
         run.setPriceSnapshots(Map.of("settledCashCollateral", request.getSettledCashCollateral().toPlainString()));
         run.setRuleParameters(ruleParameters());
+        run.setRuleVersion(RULE_VERSION);
+        run.setImplementationDigest(hashText(RULE_VERSION));
         run.setStatus("COMPLETED");
         run.setErrorMessage(null);
         run.setAttemptCount(run.getAttemptCount() == null ? 1 : run.getAttemptCount() + 1);
@@ -171,7 +175,7 @@ public class RebateCalculationService {
       LocalDate to) {
     authorization.requireAuthoritative(authentication, custodianOrganizationReference);
     if (transactionReference == null || transactionReference.isBlank()
-        || from == null || to == null || from.isAfter(to) || to.isAfter(LocalDate.now(clock))) {
+        || from == null || to == null || from.isAfter(to) || to.isAfter(BusinessDates.today(clock))) {
       throw invalid("Rebate calculation date range or contract reference is invalid");
     }
     return results
@@ -206,8 +210,7 @@ public class RebateCalculationService {
         || request.getCustodianOrganizationReference() == null) {
       throw invalid("Rebate calculation inputs are incomplete");
     }
-    Instant expectedCutoff = request.getAccrualDate().plusDays(1)
-        .atStartOfDay(ZoneOffset.UTC).toInstant();
+    Instant expectedCutoff = BusinessDates.startOfNextDate(request.getAccrualDate());
     int scale;
     try {
       scale = Currency.getInstance(request.getCurrency()).getDefaultFractionDigits();
@@ -218,7 +221,9 @@ public class RebateCalculationService {
         || scale != 2
         || !"ACT_365".equals(request.getDayCountBasis())
         || !expectedCutoff.equals(request.getCutoff())
-        || request.getCutoff().isAfter(clock.instant())
+        || (request.getCutoff().isAfter(clock.instant())
+            && (!fastForwardSettlement
+                || !request.getAccrualDate().equals(BusinessDates.today(clock))))
         || request.getSettledCashCollateral().signum() < 0
         || request.getSettledCashCollateral().scale() > 2
         || request.getAnnualRebatePercentage().signum() < 0
@@ -252,7 +257,8 @@ public class RebateCalculationService {
     return Map.of(
         "ruleVersion", RULE_VERSION,
         "rebateBasis", "DAILY_SETTLED_CASH_COLLATERAL",
-        "timezone", "UTC",
+        "timezone", "Asia/Kolkata",
+        "timestampTimezone", "UTC",
         "dailyCutoff", "NEXT_DAY_START_EXCLUSIVE",
         "dayCountBasis", "ACT_365",
         "annualRateAsPercentage", true,

@@ -7,6 +7,9 @@ import java.time.Clock;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,6 +19,22 @@ public class CalculationScheduleService {
   private static final String SCHEDULE_KEY = "CUSTODIAN_ACCRUAL";
   private final CalculationScheduleConfigRepository schedules;
   private final Clock clock;
+  private final JdbcTemplate jdbc;
+
+  @EventListener(ApplicationReadyEvent.class)
+  public void ensureDefaultSchedule() {
+    int defaultIntervalMinutes = 60;
+    jdbc.update(
+        """
+        INSERT IGNORE INTO calculation_schedule_config
+          (schedule_key, version, interval_minutes, next_run_at, last_run_at,
+           last_posted_count, updated_at)
+        VALUES (?, 0, ?, TIMESTAMPADD(SECOND, ?, UTC_TIMESTAMP(6)), NULL, 0, UTC_TIMESTAMP(6))
+        """,
+        SCHEDULE_KEY,
+        defaultIntervalMinutes,
+        defaultIntervalMinutes * 60L);
+  }
 
   @Transactional(readOnly = true)
   public Map<String, Object> schedule() {

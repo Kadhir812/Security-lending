@@ -25,12 +25,12 @@ import com.hexaware.custodian_service.repository.OutboxEventRepository;
 import com.hexaware.custodian_service.repository.SettlementInstructionRepository;
 import com.hexaware.custodian_service.security.authorization.SetupAccess;
 import com.hexaware.custodian_service.service.messaging.OutgoingEventService;
+import com.hexaware.custodian_service.service.time.BusinessDates;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,6 +39,7 @@ import java.util.Objects;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -68,6 +69,8 @@ public class LendingFeeAccrualService {
   private final Clock clock;
   private final LendingFeeAccrualHistory accrualHistory;
   private final PlatformTransactionManager transactionManager;
+  @Value("${app.demo.fast-forward-settlement:false}")
+  private boolean fastForwardSettlement;
 
   public Map<String, Object> accrue(
       Authentication authentication,
@@ -87,7 +90,8 @@ public class LendingFeeAccrualService {
   }
 
   public int runScheduledAccruals() {
-    LocalDate through = LocalDate.now(clock.withZone(ZoneOffset.UTC)).minusDays(1);
+    LocalDate today = BusinessDates.today(clock);
+    LocalDate through = fastForwardSettlement ? today : today.minusDays(1);
     int posted = 0;
     for (LoanContract contract : contracts.findByContractStatusIn(
         List.of(LoanContractStatus.ON_LOAN, LoanContractStatus.RETURNED))) {
@@ -172,13 +176,14 @@ public class LendingFeeAccrualService {
       LocalDate to,
       String correctionReference,
       Authentication authentication) {
-    LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
+    LocalDate today = BusinessDates.today(clock);
+    LocalDate latestAccrualDate = fastForwardSettlement ? today : today.minusDays(1);
     LocalDate firstDelivery = accrualHistory.firstDeliveryDate(contract);
     if (from == null || to == null || from.isAfter(to)
-        || to.isAfter(today.minusDays(1))
+        || to.isAfter(latestAccrualDate)
         || from.isBefore(firstDelivery == null ? from : firstDelivery)
         || java.time.temporal.ChronoUnit.DAYS.between(from, to) > MAX_BACKFILL_DAYS) {
-      throw SetupException.invalid("Accrual date range must contain completed UTC days");
+      throw SetupException.invalid("Accrual date range must contain completed IST business dates");
     }
     if (!ACT_365.equals(contract.getDayCountBasis())) {
       throw SetupException.conflict("Only the approved ACT_365 fee basis is supported");
@@ -215,7 +220,7 @@ public class LendingFeeAccrualService {
           latest == null ? null : accrualHistory.text(latest.get("resultReference"));
       String requestReference = accrualHistory.requestReference(
           contract.getTransactionReference(), day, inputVersion, correctionReference);
-      Instant cutoff = day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+      Instant cutoff = BusinessDates.startOfNextDate(day);
       LendingFeeCalculationRequest request = LendingFeeCalculationRequest.builder()
           .calculationRequestReference(requestReference)
           .transactionReference(contract.getTransactionReference())

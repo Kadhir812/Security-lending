@@ -122,7 +122,7 @@
 .api-error p{font-size:12px;line-height:1.5}
 .api-error small{font-size:11px}
 /* .modal: accessible action confirmation with simulation and validation warning. */
-.modal-backdrop{position:fixed;inset:0;z-index:var(--z-overlay);display:flex;justify-content:center;align-items:center;background:#080807bb;padding:17px}
+.modal-backdrop{position:fixed;inset:0;z-index:130;display:flex;justify-content:center;align-items:center;background:#080807bb;padding:17px}
 .modal{width:min(555px,100%);max-height:90vh;overflow-y:auto;background:#f7e9d6;border:1px solid #caa372;border-radius:13px;box-shadow:var(--shadow-lift)}
 .modal__heading{display:flex;justify-content:space-between;align-items:center;padding:17px 18px 13px;border-bottom:1px solid #dac4a6}
 .modal__heading h2{font-size:21px;margin-top:4px}

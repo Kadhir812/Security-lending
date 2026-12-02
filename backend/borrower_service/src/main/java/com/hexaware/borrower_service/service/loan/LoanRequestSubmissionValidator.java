@@ -10,6 +10,7 @@ import com.hexaware.borrower_service.enums.LocateStatus;
 import com.hexaware.borrower_service.exception.BorrowerException;
 import com.hexaware.borrower_service.repository.LocateRequestRepository;
 import com.hexaware.borrower_service.security.authentication.LocalUserAuthentication;
+import com.hexaware.borrower_service.service.time.BusinessDates;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
@@ -114,13 +115,13 @@ public class LoanRequestSubmissionValidator {
                 || msla.expiryDate().isBefore(submission.requestedSettlementDate())))) {
       throw BorrowerException.conflict("Selected MSLA is not effective for the request dates");
     }
-    if (submission.requestedSettlementDate().isBefore(today)
+    if (submission.requestedSettlementDate().isBefore(BusinessDates.nextBusinessDay(today))
         || submission.requestedSettlementDate().isBefore(msla.effectiveDate())
         || msla.mandateEffectiveFrom() == null
         || submission.requestedSettlementDate().isBefore(msla.mandateEffectiveFrom())
         || (msla.mandateEffectiveTo() != null
             && submission.requestedSettlementDate().isAfter(msla.mandateEffectiveTo()))) {
-      throw BorrowerException.invalid("Requested settlement date is not valid");
+      throw BorrowerException.invalid("Requested settlement date must be T+1 business day or later");
     }
     if (!msla.baseCurrency().equals(submission.settlementCurrency())) {
       throw BorrowerException.invalid("Settlement currency must match the selected MSLA");

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowRight, Banknote, Clock3, FileText, Layers3, ShieldCheck } from 'lucide-react'
+import { ArrowRight, Banknote, Clock3, FileText, Layers3, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Button, ConfirmDialog, DataTable, DetailGrid, Field, Lifecycle, Modal, Panel } from '../components/UI'
 import { ContractPicker, FormMessage, LiveGate, ResourceBody, Refresh, WorkPage } from '../components/Work'
 import { contracts } from '../api/contracts'
@@ -78,6 +78,8 @@ export function ContractPortfolioPage() {
 export function ContractDetailPage() {
   const { requestReference } = useParams()
   const { mode } = useApp()
+  const [settlementOpen, setSettlementOpen] = useState(false)
+  const [collateralOpen, setCollateralOpen] = useState(false)
   const query = useRemote(() => loans.contract(requestReference), [requestReference], { enabled: mode === 'live' })
   const projection = query.data
   const snapshot = projection?.contractSnapshot
@@ -113,12 +115,12 @@ export function ContractDetailPage() {
                 <DetailGrid data={projection} fields={['transactionReference', 'requestReference', 'receivedAt']} />
                 <DetailGrid data={snapshot} fields={SNAPSHOT_FIELDS} />
                 <div className="action-grid">
-                  <Link className="action-link" to={`/settlement/${encodeURIComponent(requestReference)}`}>Settlement <ArrowRight size={15} /></Link>
+                  <button className="action-link" type="button" onClick={() => setSettlementOpen(true)}>Settlement &amp; delivery status <ArrowRight size={15} /></button>
                   <Link className="action-link" to={`/margin/${encodeURIComponent(requestReference)}`}>Margin calls <ArrowRight size={15} /></Link>
                   <Link className="action-link" to={`/returns/${encodeURIComponent(requestReference)}`}>Return shares <ArrowRight size={15} /></Link>
                   <Link className="action-link" to={`/fees/${encodeURIComponent(requestReference)}`}>Fees &amp; payments <ArrowRight size={15} /></Link>
                   <Link className="action-link" to={`/releases/${encodeURIComponent(requestReference)}`}>Collateral release <ArrowRight size={15} /></Link>
-                  <Link className="action-link" to={`/collateral/${encodeURIComponent(requestReference)}`}>Initial cash collateral <ArrowRight size={15} /></Link>
+                  <button className="action-link" type="button" onClick={() => setCollateralOpen(true)}>Initial cash collateral <ArrowRight size={15} /></button>
                 </div>
               </>
             )}
@@ -126,22 +128,6 @@ export function ContractDetailPage() {
         </Panel>
         {snapshot && <div className="dashboard-lifecycle contract-lifecycle"><Lifecycle current={snapshot.contractStatus || 'UNKNOWN'} /></div>}
         {transactionReference && <>
-          <Panel title="Settlement and collateral activity" icon={Banknote} actions={<Refresh onClick={settlementQ.reload} />}>
-            <ResourceBody query={settlementQ}>
-              <DetailGrid data={settlementQ.data} fields={['contractStatus','deliveredQuantity','returnedQuantity','outstandingQuantity','requiredCashCollateral','confirmedCashCollateral']} />
-              <h3 className="subsection-title">Securities settlement</h3>
-              <DataTable rows={settlementQ.data?.settlementInstructions || []} columns={[
-                { key: 'instructionReference', label: 'Instruction' }, { key: 'instructionType', label: 'Type' },
-                { key: 'quantity', label: 'Quantity', render: number }, { key: 'status', label: 'Status' },
-                { key: 'confirmedAt', label: 'Confirmed', render: stamp },
-              ]} emptyLabel="No securities settlement instructions were returned." />
-              <h3 className="subsection-title">CASH collateral</h3>
-              <DataTable rows={settlementQ.data?.collateralInstructions || []} columns={[
-                { key: 'instructionReference', label: 'Instruction' }, { key: 'amount', label: 'Amount', render: value => money(value, snapshot.settlementCurrency) },
-                { key: 'currency', label: 'CCY' }, { key: 'status', label: 'Status' }, { key: 'confirmedAt', label: 'Confirmed', render: stamp },
-              ]} emptyLabel="No collateral instructions were returned." />
-            </ResourceBody>
-          </Panel>
           <Panel title="MTM and margin calls" icon={ShieldCheck}>
             <DataTable rows={snapshot.marginCalls || []} columns={[
               { key: 'marginCallReference', label: 'Call reference' }, { key: 'requiredCollateral', label: 'Required', render: value => money(value, snapshot.settlementCurrency) },
@@ -204,18 +190,21 @@ export function ContractDetailPage() {
           </Panel>
         </>}
       </LiveGate>
+      {settlementOpen && <SettlementPage modal initialRequestReference={requestReference} onClose={() => setSettlementOpen(false)} />}
+      {collateralOpen && <CashCollateralPage modal initialRequestReference={requestReference} onClose={() => setCollateralOpen(false)} />}
     </WorkPage>
   )
 }
 
 /** Settlement: read-only GET by transaction reference after resolving an approved request. */
-export function SettlementPage() {
+export function SettlementPage({ modal = false, initialRequestReference, onClose } = {}) {
   const { requestReference: routeReference } = useParams()
   const navigate = useNavigate()
   const { mode } = useApp()
-  const requestQuery = useRemote(() => loans.list(0, 100), [], { enabled: mode === 'live' })
+  const requestQuery = useRemote(() => loans.list(0, 100), [], { enabled: mode === 'live' && !initialRequestReference })
   const [chosenReference, setChosenReference] = useState('')
-  const requestReference = routeReference || chosenReference
+  const requestReference = initialRequestReference || routeReference || chosenReference
+  const [detailsOpen, setDetailsOpen] = useState(false)
   const approvedRequests = (requestQuery.data?.content || []).filter(request => request.status === 'APPROVED')
   const projectionQuery = useRemote(() => loans.contract(requestReference), [requestReference], { enabled: mode === 'live' && Boolean(requestReference) })
   const transactionReference = projectionQuery.data?.transactionReference
@@ -224,6 +213,51 @@ export function SettlementPage() {
   const instructions = data?.settlementInstructions || []
   const collateral = data?.collateralInstructions || []
   const releases = data?.collateralReleaseInstructions || []
+
+  const settlementDetails = (
+    <>
+      <div className="table-actions settlement-check-actions">
+        <span>Borrower view is read only. Custodian confirms cash and securities settlement.</span>
+        <Button variant="outline" icon={RefreshCw} onClick={() => { projectionQuery.reload(); query.reload() }}>Check delivery status</Button>
+      </div>
+      <ResourceBody query={projectionQuery}>
+        {transactionReference ? (
+          <ResourceBody query={query}>
+            <DetailGrid data={data} fields={['transactionReference', 'contractStatus', 'quantity', 'deliveredQuantity', 'returnedQuantity', 'outstandingQuantity', 'requiredCashCollateral', 'confirmedCashCollateral']} />
+            <h3 className="subsection-title">Security delivery and returns</h3>
+            <DataTable rows={instructions} columns={[
+              { key: 'instructionReference', label: 'Instruction' },
+              { key: 'instructionType', label: 'Type' },
+              { key: 'quantity', label: 'Quantity', render: number },
+              { key: 'status', label: 'Status' },
+              { key: 'confirmedAt', label: 'Confirmed', render: stamp },
+            ]} emptyLabel="No security delivery instructions have been returned." />
+            <h3 className="subsection-title">Cash collateral delivery</h3>
+            <DataTable rows={collateral} columns={[
+              { key: 'instructionReference', label: 'Instruction' },
+              { key: 'amount', label: 'Amount', render: value => money(value, data?.settlementCurrency) },
+              { key: 'currency', label: 'CCY' },
+              { key: 'collateralType', label: 'Type' },
+              { key: 'status', label: 'Status' },
+              { key: 'confirmedAt', label: 'Confirmed', render: stamp },
+            ]} emptyLabel="No cash collateral instructions have been returned." />
+            <h3 className="subsection-title">Collateral release</h3>
+            <DataTable rows={releases} columns={[
+              { key: 'releaseReference', label: 'Release' },
+              { key: 'amount', label: 'Amount', render: value => money(value, data?.settlementCurrency) },
+              { key: 'status', label: 'Status' },
+            ]} emptyLabel="No collateral release instructions have been returned." />
+          </ResourceBody>
+        ) : (
+          <div className="empty-inline" role="status">No transaction reference is available for this request yet.</div>
+        )}
+      </ResourceBody>
+    </>
+  )
+
+  if (modal) {
+    return <Modal title={`Settlement & delivery · ${transactionReference || requestReference}`} subtitle="Check the latest security delivery, cash collateral and release status." onClose={onClose}>{settlementDetails}</Modal>
+  }
 
   function chooseRequest(reference) {
     if (routeReference) navigate(`/settlement/${encodeURIComponent(reference)}`)
@@ -260,53 +294,32 @@ export function SettlementPage() {
             actions={<Refresh onClick={query.reload} />}
           >
             <ResourceBody query={projectionQuery}>
-              {transactionReference ? (
-                <ResourceBody query={query}>
-                  <DetailGrid data={data} fields={['transactionReference', 'contractStatus', 'quantity', 'deliveredQuantity', 'returnedQuantity', 'outstandingQuantity', 'requiredCashCollateral', 'confirmedCashCollateral']} />
-                  <h3 className="subsection-title">Settlement instructions</h3>
-                  <DataTable rows={instructions} columns={[
-                    { key: 'instructionReference', label: 'Instruction' },
-                    { key: 'instructionType', label: 'Type' },
-                    { key: 'quantity', label: 'Quantity' },
-                    { key: 'status', label: 'Status' },
-                    { key: 'confirmedAt', label: 'Confirmed', render: stamp },
-                  ]} />
-                  <h3 className="subsection-title">Collateral instructions</h3>
-                  <DataTable rows={collateral} columns={[
-                    { key: 'instructionReference', label: 'Instruction' },
-                    { key: 'amount', label: 'Amount' },
-                    { key: 'currency', label: 'CCY' },
-                    { key: 'collateralType', label: 'Type' },
-                    { key: 'status', label: 'Status' },
-                  ]} />
-                  <h3 className="subsection-title">Release instructions</h3>
-                  <DataTable rows={releases} columns={[
-                    { key: 'releaseReference', label: 'Release' },
-                    { key: 'amount', label: 'Amount' },
-                    { key: 'status', label: 'Status' },
-                  ]} />
-                </ResourceBody>
-              ) : (
-                <div className="empty-inline" role="status">No transaction reference is available for this request yet.</div>
-              )}
+              {transactionReference && <DetailGrid data={data} fields={['contractStatus', 'deliveredQuantity', 'outstandingQuantity', 'requiredCashCollateral', 'confirmedCashCollateral']} />}
+              <div className="table-actions settlement-check-actions">
+                <span>Open the latest security delivery and cash settlement details.</span>
+                <Button icon={ArrowRight} disabled={!transactionReference} onClick={() => setDetailsOpen(true)}>Check security delivery</Button>
+              </div>
             </ResourceBody>
           </Panel>
         )}
+        {detailsOpen && <Modal title={`Settlement & delivery · ${transactionReference || requestReference}`} subtitle="Check the latest security delivery, cash collateral and release status." onClose={() => setDetailsOpen(false)}>{settlementDetails}</Modal>}
       </LiveGate>
     </WorkPage>
   )
 }
 
 /** InitialCash: approved request reference, exact CASH DTO and state prerequisites. */
-export function CashCollateralPage() {
+export function CashCollateralPage({ modal = false, initialRequestReference, onClose } = {}) {
   const { requestReference: routeReference } = useParams()
   const navigate = useNavigate()
   const { mode, notify, refresh } = useApp()
-  const requestQuery = useRemote(() => loans.list(0, 100), [], { enabled: mode === 'live' })
+  const requestQuery = useRemote(() => loans.list(0, 100), [], { enabled: mode === 'live' && !initialRequestReference })
   const [chosenReference, setChosenReference] = useState('')
-  const requestReference = routeReference || chosenReference
+  const requestReference = initialRequestReference || routeReference || chosenReference
   const contractQuery = useRemote(() => loans.contract(requestReference), [requestReference], { enabled: mode === 'live' && Boolean(requestReference) })
   const snapshot = contractQuery.data?.contractSnapshot
+  const transactionReference = contractQuery.data?.transactionReference
+  const settlementQuery = useRemote(() => contracts.settlement(transactionReference), [transactionReference], { enabled: mode === 'live' && Boolean(transactionReference) })
   const [form, setForm] = useState({ instructionReference: newReference('CASH'), amount: '', currency: '', collateralType: 'CASH' })
   const [formOpen, setFormOpen] = useState(false)
   const [error, setError] = useState('')
@@ -315,6 +328,47 @@ export function CashCollateralPage() {
 
   const currency = snapshot?.settlementCurrency || ''
   const status = snapshot?.contractStatus
+
+  const cashInstructionForm = (
+    <form className="resource-form" onSubmit={prepare}>
+      <div className="form-grid">
+        <Field name="instructionReference" label="Cash instruction reference" required value={form.instructionReference} readOnly hint="Generated automatically for this instruction." max={80} />
+        <Field name="amount" label="CASH amount" required type="number" min="0.01" step="0.01" value={form.amount} onChange={value => setForm(current => ({ ...current, amount: value }))} hint={snapshot?.requiredCashCollateral ? `Required collateral: ${money(snapshot.requiredCashCollateral, currency)}.` : undefined} />
+        <Field name="currency" label="Currency" value={currency} readOnly hint="Must equal contract settlementCurrency" />
+        <Field name="collateralType" label="Collateral type" value="CASH" readOnly hint="Backend currently only supports CASH" />
+      </div>
+      <FormMessage error={error} />
+      <div className="form-actions">
+        <Button disabled={busy || !['APPROVED', 'PENDING_SETTLEMENT'].includes(status)} type="submit" icon={ShieldCheck}>Review cash instruction</Button>
+      </div>
+    </form>
+  )
+
+  const collateralDetails = (
+    <>
+      <DetailGrid data={contractQuery.data} fields={['transactionReference', 'requestReference', 'receivedAt']} />
+      {snapshot && <DetailGrid data={snapshot} fields={SNAPSHOT_FIELDS} />}
+      <ResourceBody query={settlementQuery}>
+        <h3 className="subsection-title">Security delivery status</h3>
+        <DataTable rows={settlementQuery.data?.settlementInstructions || []} columns={[
+          { key: 'instructionReference', label: 'Instruction' },
+          { key: 'instructionType', label: 'Type' },
+          { key: 'quantity', label: 'Quantity', render: number },
+          { key: 'status', label: 'Status' },
+          { key: 'confirmedAt', label: 'Confirmed', render: stamp },
+        ]} emptyLabel="No security delivery instructions have been returned." />
+        <h3 className="subsection-title">Cash collateral instructions</h3>
+        <DataTable rows={settlementQuery.data?.collateralInstructions || []} columns={[
+          { key: 'instructionReference', label: 'Instruction' },
+          { key: 'amount', label: 'Amount', render: value => money(value, currency) },
+          { key: 'currency', label: 'CCY' },
+          { key: 'collateralType', label: 'Type' },
+          { key: 'status', label: 'Status' },
+          { key: 'confirmedAt', label: 'Confirmed', render: stamp },
+        ]} emptyLabel="No cash collateral instructions have been returned." />
+      </ResourceBody>
+    </>
+  )
 
   function chooseRequest(reference) {
     if (routeReference) navigate(`/collateral/${encodeURIComponent(reference)}`)
@@ -345,6 +399,7 @@ export function CashCollateralPage() {
           notify(`CASH instruction ${result.instructionReference} submitted`, 'success')
           refresh()
           contractQuery.reload()
+          settlementQuery.reload()
           setForm({ instructionReference: newReference('CASH'), amount: '', currency: '', collateralType: 'CASH' })
           return result
         } finally {
@@ -352,6 +407,33 @@ export function CashCollateralPage() {
         }
       },
     })
+  }
+
+  if (modal) {
+    return (
+      <>
+        <Modal title="Initial cash collateral" subtitle="Review this loan’s terms and send a CASH collateral instruction for Custodian processing." onClose={onClose}>
+          <LiveGate>
+            <ResourceBody query={contractQuery}>
+              {contractQuery.data && (
+                <>
+                  <div className="table-actions settlement-check-actions">
+                    <span>Review the latest contract, delivery and collateral information.</span>
+                    <Button variant="outline" icon={RefreshCw} onClick={() => { contractQuery.reload(); settlementQuery.reload() }}>Refresh details</Button>
+                  </div>
+                  {collateralDetails}
+                  <Panel title="Send initial CASH collateral" icon={Banknote}>
+                    <p className="field-hint">Submitting the instruction does not confirm cash settlement. The Custodian processes the transfer and updates its status.</p>
+                    {cashInstructionForm}
+                  </Panel>
+                </>
+              )}
+            </ResourceBody>
+          </LiveGate>
+        </Modal>
+        {dialog && <ConfirmDialog config={dialog} onClose={() => setDialog(null)} />}
+      </>
+    )
   }
 
   return (
@@ -390,22 +472,11 @@ export function CashCollateralPage() {
         </Panel>
         {requestReference && (
           <Panel title="CASH collateral instruction" icon={Banknote} actions={<Button icon={ShieldCheck} disabled={!['APPROVED', 'PENDING_SETTLEMENT'].includes(status)} onClick={() => setFormOpen(true)}>New instruction</Button>}>
-            <ResourceBody query={contractQuery}>
-              {snapshot && <DetailGrid data={snapshot} fields={['contractStatus', 'requiredCashCollateral', 'confirmedCashCollateral', 'settlementCurrency']} />}
+          <ResourceBody query={contractQuery}>
+              {snapshot && collateralDetails}
               {snapshot && formOpen && (
                 <Modal title="Post initial CASH collateral" subtitle="Submit a CASH instruction for Custodian processing." onClose={() => setFormOpen(false)}>
-                <form className="resource-form" onSubmit={prepare}>
-                  <div className="form-grid">
-                    <Field name="instructionReference" label="Cash instruction reference" required value={form.instructionReference} readOnly hint="Generated automatically for this instruction." max={80} />
-                    <Field name="amount" label="CASH amount" required type="number" min="0.01" step="0.01" value={form.amount} onChange={value => setForm(current => ({ ...current, amount: value }))} />
-                    <Field name="currency" label="Currency" value={currency} readOnly hint="Must equal contract settlementCurrency" />
-                    <Field name="collateralType" label="Collateral type" value="CASH" readOnly hint="Backend currently only supports CASH" />
-                  </div>
-                  <FormMessage error={error} />
-                  <div className="form-actions">
-                    <Button disabled={busy || !['APPROVED', 'PENDING_SETTLEMENT'].includes(status)} type="submit" icon={ShieldCheck}>Review cash instruction</Button>
-                  </div>
-                </form>
+                  {cashInstructionForm}
                 </Modal>
               )}
             </ResourceBody>

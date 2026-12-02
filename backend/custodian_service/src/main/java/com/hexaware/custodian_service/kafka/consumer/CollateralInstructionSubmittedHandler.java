@@ -24,9 +24,9 @@ import com.hexaware.custodian_service.repository.MslaAgreementRepository;
 import com.hexaware.custodian_service.repository.OrganizationRepository;
 import com.hexaware.custodian_service.repository.SettlementInstructionRepository;
 import com.hexaware.custodian_service.service.messaging.OutgoingEventService;
+import com.hexaware.custodian_service.service.time.BusinessDates;
 import java.math.BigDecimal;
 import java.time.Clock;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -153,7 +153,7 @@ public class CollateralInstructionSubmittedHandler implements MessageHandler {
             .amount(payload.amount())
             .currency(payload.currency())
             .status(SettlementInstructionStatus.PENDING)
-            .settlementDate(clock.instant().atZone(ZoneOffset.UTC).toLocalDate())
+            .settlementDate(BusinessDates.nextBusinessDay(BusinessDates.today(clock)))
             .createdAt(clock.instant())
             .build());
       }

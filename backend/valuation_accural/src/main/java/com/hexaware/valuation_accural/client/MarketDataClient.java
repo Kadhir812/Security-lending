@@ -4,6 +4,7 @@ import com.hexaware.valuation_accural.config.MarketDataProperties;
 import com.hexaware.valuation_accural.exception.CalculationException;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import lombok.Data;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -52,11 +53,14 @@ public class MarketDataClient {
   }
 
   public PriceReference priceAtOrBefore(String isin, Instant cutoff) {
+    // The market service stores and validates timestamps at MySQL DATETIME(6)
+    // precision. System clocks may include nanoseconds, which the API rejects.
+    Instant marketDataCutoff = cutoff.truncatedTo(ChronoUnit.MICROS);
     try {
       PriceReference result =
           restClient.get()
               .uri(builder -> builder.path("/api/securities/{isin}/prices/as-of")
-                  .queryParam("at", cutoff)
+                  .queryParam("at", marketDataCutoff)
                   .build(isin))
               .retrieve()
               .onStatus(status -> status.value() == 404,

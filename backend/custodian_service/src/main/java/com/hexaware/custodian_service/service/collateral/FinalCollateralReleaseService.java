@@ -29,11 +29,10 @@ import com.hexaware.custodian_service.repository.SettlementInstructionRepository
 import com.hexaware.custodian_service.security.authorization.SetupAccess;
 import com.hexaware.custodian_service.service.cash.LenderCashLedgerService;
 import com.hexaware.custodian_service.service.fees.RebateAccrualService;
+import com.hexaware.custodian_service.service.time.BusinessDates;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
-import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -94,20 +93,50 @@ public class FinalCollateralReleaseService {
         .stream()
         .filter(row -> Objects.equals(
             actor.getOrganizationReference(),
-            row.getPayload().get("custodianOrganizationReference")))
+            releasePayload(row).get("custodianOrganizationReference")))
         .map(row -> {
+          Map<String, Object> payload = releasePayload(row);
+          String transactionReference =
+              String.valueOf(payload.get("transactionReference"));
+          LoanContract contract =
+              contracts.findByTransactionReference(transactionReference).orElse(null);
+          LoanRequest loanRequest =
+              contract == null
+                  ? null
+                  : requests.findById(contract.getLoanRequestId()).orElse(null);
+          MslaAgreement agreement =
+              loanRequest == null
+                  ? null
+                  : agreements.findById(loanRequest.getMslaId()).orElse(null);
           Map<String, Object> request = new LinkedHashMap<>();
-          request.put("transactionReference", row.getPayload().get("transactionReference"));
-          request.put("releaseReference", row.getPayload().get("releaseReference"));
+          request.put("transactionReference", transactionReference);
+          request.put("releaseReference", payload.get("releaseReference"));
+          request.put("mslaReference", agreement == null ? null : agreement.getMslaReference());
           request.put("borrowerOrganizationReference",
-              row.getPayload().get("borrowerOrganizationReference"));
+              payload.get("borrowerOrganizationReference"));
           request.put("receivedAt", row.getReceivedAt());
           request.put("status", releaseRequestStatus(
-              String.valueOf(row.getPayload().get("transactionReference")),
+              transactionReference,
               String.valueOf(row.getPayload().get("releaseReference"))));
           return request;
         })
         .toList();
+  }
+
+  private Map<String, Object> releasePayload(InboxMessage row) {
+    Map<String, Object> envelope = row.getPayload();
+    Object payload = envelope.get("payload");
+    if (!(payload instanceof Map<?, ?> nested)) {
+      return envelope;
+    }
+    Map<String, Object> fields = new LinkedHashMap<>();
+    nested.forEach(
+        (key, value) -> {
+          if (key instanceof String field) {
+            fields.put(field, value);
+          }
+        });
+    return fields;
   }
 
   @Transactional
@@ -189,7 +218,7 @@ public class FinalCollateralReleaseService {
             .amount(amount)
             .currency(contract.getSettlementCurrency())
             .status(SettlementInstructionStatus.PENDING)
-            .settlementDate(LocalDate.now(clock.withZone(ZoneOffset.UTC)))
+            .settlementDate(BusinessDates.nextBusinessDay(BusinessDates.today(clock)))
             .createdAt(clock.instant())
             .build();
         settlements.saveAndFlush(instruction);
@@ -396,7 +425,7 @@ public class FinalCollateralReleaseService {
         inbox.findByConsumerNameAndEventId(messaging.getConsumerName(), eventId)
             .orElseThrow(
                 () -> SetupException.missing("Borrower final release request was not received"));
-    Map<String, Object> payload = message.getPayload();
+    Map<String, Object> payload = releasePayload(message);
     if (message.getStatus() != InboxMessageStatus.PROCESSED
         || !REQUEST_EVENT.equals(message.getEventType())
         || !Objects.equals(payload.get("transactionReference"), contract.getTransactionReference())

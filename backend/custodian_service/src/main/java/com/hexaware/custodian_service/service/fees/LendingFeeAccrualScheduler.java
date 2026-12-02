@@ -21,7 +21,9 @@ public class LendingFeeAccrualScheduler {
     this.schedule = schedule;
   }
 
-  @Scheduled(fixedDelayString = "${app.accrual.check-interval-ms:30000}")
+  @Scheduled(
+      fixedDelayString = "${app.accrual.check-interval-ms:30000}",
+      initialDelayString = "${app.accrual.initial-delay-ms:30000}")
   public void run() {
     if (!schedule.claimDueRun()) return;
     try {

@@ -11,13 +11,13 @@ import com.hexaware.custodian_service.exception.SetupException;
 import com.hexaware.custodian_service.repository.LoanRequestRepository;
 import com.hexaware.custodian_service.repository.OutboxEventRepository;
 import com.hexaware.custodian_service.repository.SettlementInstructionRepository;
+import com.hexaware.custodian_service.service.time.BusinessDates;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -156,8 +156,7 @@ class LendingFeeAccrualHistory {
     long quantity = 0;
     for (SettlementInstruction instruction : history) {
       if (instruction.getSettledAt() == null) continue;
-      LocalDate settlementDate =
-          instruction.getSettledAt().atZone(ZoneOffset.UTC).toLocalDate();
+      LocalDate settlementDate = BusinessDates.from(instruction.getSettledAt());
       boolean delivery = "SECURITY_DELIVERY".equals(instruction.getInstructionType());
       boolean returned = "SECURITY_RETURN".equals(instruction.getInstructionType());
       if (!delivery && !returned) continue;
@@ -190,7 +189,7 @@ class LendingFeeAccrualHistory {
             .append(contract.getSettlementCurrency())
             .append('|')
             .append(contract.getDayCountBasis());
-    Instant cutoff = day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+    Instant cutoff = BusinessDates.startOfNextDate(day);
     history.stream()
         .filter(instruction -> instruction.getSettledAt() != null
             && instruction.getSettledAt().isBefore(cutoff))
@@ -262,7 +261,7 @@ class LendingFeeAccrualHistory {
         .filter(instruction -> "SECURITY_DELIVERY".equals(instruction.getInstructionType()))
         .map(SettlementInstruction::getSettledAt)
         .filter(Objects::nonNull)
-        .map(value -> value.atZone(ZoneOffset.UTC).toLocalDate())
+        .map(BusinessDates::from)
         .min(LocalDate::compareTo)
         .orElse(null);
   }

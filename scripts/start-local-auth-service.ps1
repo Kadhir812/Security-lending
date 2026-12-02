@@ -47,6 +47,9 @@ $env:JWT_ISSUER = $issuer
 $env:BORROWER_JWT_AUDIENCE = $borrowerAudience
 $env:CUSTODIAN_JWT_AUDIENCE = $custodianAudience
 $env:BORROWER_TOKEN_AUDIENCES = "$borrowerAudience,$custodianAudience"
+if ($Service -eq 'Custodian' -and [string]::IsNullOrWhiteSpace($env:SPRING_PROFILES_ACTIVE)) {
+    $env:SPRING_PROFILES_ACTIVE = 'demo'
+}
 
 $serviceDirectory = Join-Path $root "backend\$($Service.ToLowerInvariant())_service"
 $logName = $Service.ToLowerInvariant() + '.log'

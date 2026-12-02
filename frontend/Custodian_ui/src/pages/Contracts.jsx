@@ -85,7 +85,7 @@ export default function Contracts() {
           <ApiState token={token} loading={settlement.loading} error={settlement.error} reload={settlement.reload}>
             {selectedRequest && <DetailGrid data={selectedRequest} fields={['requestReference','transactionReference','mslaReference','borrowerOrganizationReference','lenderOrganizationReference','securityIsin','quantity','requestedSettlementDate','settlementCurrency','requestedAt']} />}
             <DetailGrid data={settlement.data} fields={['transactionReference','contractStatus','quantity','deliveredQuantity','returnedQuantity','outstandingQuantity','requiredCashCollateral','confirmedCashCollateral']} />
-            <Lifecycle current={settlement.data?.contractStatus || 'UNKNOWN'} />
+            <Lifecycle current={settlement.data?.contractStatus || 'UNKNOWN'} settlementInstructions={settlement.data?.settlementInstructions || []} />
             <div className="action-grid">{[['Settlement','settlement'],['Margin & MTM','margin'],['Recalls','recalls'],['Charges & payments','payments'],['Contract close','close']].map(([label,path]) => <button className="action-link" key={path} type="button" onClick={()=>setWorkflow(path)}>{label}</button>)}</div>
           </ApiState>
         </Panel>

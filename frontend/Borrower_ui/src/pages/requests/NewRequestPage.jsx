@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowRight, FilePlus2 } from 'lucide-react'
-import { Button, ConfirmDialog, Field, Panel } from '../../components/UI'
+import { Button, ConfirmDialog, Field, Modal, Panel } from '../../components/UI'
 import { FormMessage, LiveGate, WorkPage } from '../../components/Work'
 import { useApp } from '../../hooks/useApp'
 import { useRemote } from '../../hooks/useRemote'
@@ -13,11 +13,21 @@ import { number } from '../../utils/format'
 
 
 function getToday() {
-  const now = new Date()
-  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date())
+  const date = Object.fromEntries(parts.map(part => [part.type, part.value]))
+  return `${date.year}-${date.month}-${date.day}`
 }
 
-export function NewRequestPage() {
+function getT1() {
+  const date = new Date(`${getToday()}T00:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + 1)
+  while (date.getUTCDay() === 0 || date.getUTCDay() === 6) date.setUTCDate(date.getUTCDate() + 1)
+  return date.toISOString().slice(0, 10)
+}
+
+export function NewRequestPage({ modal = false, onClose, onComplete } = {}) {
   const { mode, notify, refresh } = useApp()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -28,7 +38,7 @@ export function NewRequestPage() {
     mslaReference: '',
     securityIsin: '',
     quantity: '',
-    requestedSettlementDate: '',
+    requestedSettlementDate: getT1(),
     settlementCurrency: '',
     locateReference: '',
   })
@@ -118,11 +128,11 @@ export function NewRequestPage() {
     }
     if (
       !settlementDate
-      || settlementDate < getToday()
+      || settlementDate < getT1()
       || settlementDate < selectedMsla.effectiveDate
       || (selectedMsla.expiryDate && settlementDate > selectedMsla.expiryDate)
     ) {
-      setError('Settlement date must be today or later, within the effective MSLA period.')
+      setError('Settlement date must be T+1 business day or later, within the effective MSLA period.')
       return
     }
     if (selectedMsla.baseCurrency !== form.settlementCurrency) {
@@ -164,7 +174,8 @@ export function NewRequestPage() {
           idempotencyKey.current = newReference('LOAN')
           notify(`Loan submitted: ${result.requestReference}`, 'success')
           refresh()
-          navigate(`/requests/${encodeURIComponent(result.requestReference)}`)
+          if (onComplete) onComplete(result)
+          else navigate(`/requests/${encodeURIComponent(result.requestReference)}`)
           return result
         } finally {
           setSending(false)
@@ -173,25 +184,8 @@ export function NewRequestPage() {
     })
   }
 
-  return (
-    <WorkPage
-      title="Submit Borrow Request"
-      subtitle="Create a new securities borrowing instruction against a live, eligible MSLA."
-      stats={[
-        { label: 'Eligible MSLAs', value: mslas.length, detail: 'Service-supplied' },
-        { label: 'Locate', value: selectedLocate ? selectedLocate.locateReference : 'Optional', detail: selectedLocate ? `${selectedLocate.approvedQuantity} approved shares` : 'Can be submitted without one' },
-        { label: 'Settlement', value: form.requestedSettlementDate || '—', detail: 'Effective date window' },
-        { label: 'Delivery', value: 'U1 / Kafka', detail: 'Not the loan approval' },
-      ]}
-      guide={[
-        'MSLA must be active, borrower-owned, and allow this security’s type.',
-        'Security must be ACTIVE in Market Data and use the same currency as the MSLA.',
-        'An approved, unexpired locate is optional and must match the requested MSLA, security and quantity.',
-        'Repeated submissions use the same idempotency key until success.',
-      ]}
-      fix="U1: Borrow request; AK after Custodian approval"
-      footer="There is no direct Borrower-side approval API. The Custodian alone approves or rejects the request."
-    >
+  const formContent = (
+    <>
       <LiveGate>
         <Panel
           title="Borrowing instruction"
@@ -248,11 +242,11 @@ export function NewRequestPage() {
                 name="requestedSettlementDate"
                 label="Requested settlement date"
                 type="date"
-                min={getToday()}
+                min={getT1()}
                 required
                 value={form.requestedSettlementDate}
                 onChange={value => updateForm('requestedSettlementDate', value)}
-                hint="Today or later; must fall in MSLA effective/expiry period"
+                hint="T+1 business day or later; weekends skipped, must fall in the MSLA period"
               />
               <Field
                 name="settlementCurrency"
@@ -287,13 +281,40 @@ export function NewRequestPage() {
               <Button type="submit" icon={ArrowRight} disabled={sending || mslaQuery.loading || securityQuery.loading || !mslas.length || !securityRows.length}>
                 Review submission
               </Button>
-              <Link className="btn btn--outline" to="/requests">Cancel</Link>
-              <span>Idempotency-Key is sent by Axios on POST.</span>
+              {modal
+                ? <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+                : <Link className="btn btn--outline" to="/requests">Cancel</Link>}
+              {!modal && <span>Idempotency-Key is sent by Axios on POST.</span>}
             </div>
           </form>
         </Panel>
       </LiveGate>
       {dialog && <ConfirmDialog config={dialog} onClose={() => { setDialog(null); setSending(false) }} />}
+    </>
+  )
+
+  if (modal) return <Modal title="Submit Borrow Request" subtitle="Create a new securities borrowing instruction against a live, eligible MSLA." onClose={onClose}>{formContent}</Modal>
+
+  return (
+    <WorkPage
+      title="Submit Borrow Request"
+      subtitle="Create a new securities borrowing instruction against a live, eligible MSLA."
+      stats={[
+        { label: 'Eligible MSLAs', value: mslas.length, detail: 'Service-supplied' },
+        { label: 'Locate', value: selectedLocate ? selectedLocate.locateReference : 'Optional', detail: selectedLocate ? `${selectedLocate.approvedQuantity} approved shares` : 'Can be submitted without one' },
+        { label: 'Settlement', value: form.requestedSettlementDate || '—', detail: 'Effective date window' },
+        { label: 'Delivery', value: 'U1 / Kafka', detail: 'Not the loan approval' },
+      ]}
+      guide={[
+        'MSLA must be active, borrower-owned, and allow this security’s type.',
+        'Security must be ACTIVE in Market Data and use the same currency as the MSLA.',
+        'An approved, unexpired locate is optional and must match the requested MSLA, security and quantity.',
+        'Repeated submissions use the same idempotency key until success.',
+      ]}
+      fix="U1: Borrow request; AK after Custodian approval"
+      footer="There is no direct Borrower-side approval API. The Custodian alone approves or rejects the request."
+    >
+      {formContent}
     </WorkPage>
   )
 }
